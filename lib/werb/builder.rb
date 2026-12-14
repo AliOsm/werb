@@ -6,10 +6,12 @@ require_relative "setup"
 require_relative "ios"
 require_relative "apple"
 require_relative "android"
+require_relative "desktop_bundle"
 
 module Werb
   # Assembles the installable app: the shell, the settings and the icon.
-  # Nothing of the Rails app itself is included; it stays on the server.
+  # Nothing of the web app itself is included (it stays on the server), unless
+  # the settings ask for a bundled app (app.bundle): see desktop_bundle.rb.
   class Builder
     # The package kinds each system can be built as; the first is the default.
     FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip],
@@ -20,8 +22,9 @@ module Werb
     # `build` assembles the app itself under output/<platform>/. `dist` also
     # wraps it for handing out, as any of FORMATS for this platform (none
     # named means the default), under dist/.
-    def initialize(config, output: "build", dist: "dist", platform: Werb.platform, formats: nil)
-      @config, @platform = config, platform
+    def initialize(config, output: "build", dist: "dist", platform: Werb.platform, formats: nil, log: nil)
+      @config, @platform, @log = config, platform, log
+      @build = File.expand_path(output)
       @output, @dist = File.join(File.expand_path(output), platform), File.expand_path(dist)
       @formats = formats.nil? ? [] : (formats.empty? ? [default_format] : formats)
       FileUtils.mkdir_p(@dist) unless @formats.empty?
@@ -39,6 +42,7 @@ module Werb
 
     def build
       @config.validate!
+      DesktopBundle.check_host!(@platform) if @config.bundled?
       case @platform
       when /\Amacos/   then build_macos
       when /\Awindows/ then build_windows
@@ -209,6 +213,14 @@ module Werb
       files = [executable, "desktop.conf", settings["icon"], settings.dig("splash", "html")].compact.uniq.map do |name|
         [File.join(home, name), name == executable ? 0o755 : 0o644, File.binread(File.join(folder, name))]
       end
+      # A bundled app: everything else in the folder (the web app, what runs it), file by file.
+      if @config.bundled?
+        listed = files.map { _1[0] }
+        Dir.glob(File.join(folder, "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) }.sort.each do |path|
+          inside = File.join(home, path.delete_prefix("#{folder}/"))
+          files << [inside, File.stat(path).mode & 0o777, File.binread(path)] unless listed.include?(inside) || path.end_with?(".desktop")
+        end
+      end
       icon = settings["icon"] && File.extname(settings["icon"])
       files << ["/usr/share/pixmaps/#{executable}#{icon}", 0o644, File.binread(File.join(folder, settings["icon"]))] if icon
       files << ["/usr/share/applications/#{executable}.desktop", 0o644, <<~ENTRY]
@@ -322,6 +334,11 @@ module Werb
     # The settings as the shell reads them from inside the app, with files copied alongside.
     def packaged_settings(resources)
       settings = @config.shell_data.merge("url" => @config.url)
+      if @config.bundled?
+        # The app itself goes in; the window shows its own server, not an address.
+        settings.delete("url")
+        settings.merge!(DesktopBundle.new(@config, platform: @platform, cache: File.join(@output, ".cache"), skip: [@build, @dist], log: @log).install(resources))
+      end
       own = @platform.start_with?("linux") && @config.icon_for("linux")
       if (icon = own || @config.icon_path)
         FileUtils.cp(icon, File.join(resources, "icon#{File.extname(icon)}"))

@@ -26,6 +26,7 @@ $server_port = 0
 $server_pid = 0
 $server_pid_file = ""
 $server_log = ""
+$server_log_tail = false # a bundled app's log is long: show where it ends
 $polls = 0
 
 def note(text)
@@ -61,11 +62,15 @@ def check_server
     $server_ready = true
     request_app_if_ready
     true
-  elsif $polls > 6000 || ($polls % 5 == 0 && LibC.waitpid($server_pid, nil, 1) == $server_pid)
+  elsif $polls > 6000 || $server_pid <= 0 || ($polls % 5 == 0 && LibC.waitpid($server_pid, nil, 1) == $server_pid)
     # The launcher has exited (1 = "don't wait": only ask). Show what it printed.
     $server_pid = 0
     note "server stopped before listening"
-    output = File.exist?($server_log) ? File.read($server_log).lines.first(14).join : ""
+    output = ""
+    if File.exist?($server_log)
+      lines = File.read($server_log).lines
+      output = ($server_log_tail ? lines.last(24) : lines.first(14)).join
+    end
     Desktop.load_html($failure_page + "<pre style=\"white-space:pre-wrap;background:#f4f4f5;color:#111;padding:16px;border-radius:8px\">#{escape(output)}</pre>")
     true
   else

@@ -26,6 +26,8 @@ module Werb
       offset = 0
       File.open(destination, "wb") do |out|
         entries = files_in(folder)
+        raise Error, "#{File.basename(folder)} holds #{entries.size} files, more than a .zip made by werb can (65,535)." if entries.size > 65_535
+
         entries.each do |path|
           name = path.delete_prefix(base).b
           data = File.binread(path)

@@ -120,3 +120,64 @@ jobs:
           name: android-release-screenshot
           path: ${{ runner.temp }}/werb-package-check/android-release.png
           if-no-files-found: ignore
+
+  # A bundled app (app.bundle): the web app, its server, Ruby, gems and
+  # database inside one package. Built here on each system, with Ruby...
+  bundled-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Package the sample app with its server, Ruby and gems inside
+        run: bundle exec rake bundled:packages
+      # Another language through the same engine: the Node this machine came with goes into the package.
+      - name: Package the Node sample app with Node inside
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'macos-latest'
+        run: bundle exec rake bundled:node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundled-${{ matrix.os }}
+          path: bundled-dist/
+          retention-days: 7
+
+  # ...and installed here as a user would, on a machine that was given no
+  # Ruby of ours: the page must appear, a record must be saved and still be
+  # there after quitting, after a kill, and after installing a newer version,
+  # and no server may be left running. The check itself is a Ruby script and
+  # uses whatever Ruby the machine came with; the app is started with an
+  # almost empty environment and must run on the Ruby inside it.
+  bundled-run:
+    needs: bundled-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundled-${{ matrix.os }}
+          path: bundled-dist
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Install, use, quit, kill and upgrade (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ruby test/bundled_journey.rb bundled-dist
+      - name: Install, use, quit, kill and upgrade
+        if: runner.os != 'Linux'
+        run: ruby test/bundled_journey.rb bundled-dist
+      - name: The same for the Node app (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: xvfb-run -a ruby test/bundled_journey.rb bundled-dist node
+      - name: The same for the Node app
+        if: matrix.os == 'macos-latest'
+        run: ruby test/bundled_journey.rb bundled-dist node

@@ -52,7 +52,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: shell-${{ matrix.platform }}
-          path: build/werb
+          path: |
+            build/werb
+            build/werb-serve
 
   windows:
     runs-on: windows-latest
@@ -83,6 +85,7 @@ jobs:
         run: |
           mkdir -p build
           vendor/spinel/bin/spinel shell/shell.rb -O z --gc=none -o build/werb.exe
+          vendor/spinel/bin/spinel shell/serve.rb -O z --gc=none -o build/werb-serve.exe
           cp shells/windows-x86_64/WebView2Loader.dll build/
       - name: Show a page
         run: |
@@ -92,7 +95,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: shell-windows-x86_64
-          path: build/werb.exe
+          path: |
+            build/werb.exe
+            build/werb-serve.exe
 
   # The phone shells: the same Ruby, compiled for iOS with Xcode's compiler and
   # for Android with the NDK's (both come with the macOS runner).

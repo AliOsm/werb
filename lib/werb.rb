@@ -1,6 +1,7 @@
 require "json"
 require "rbconfig"
 require_relative "werb/version"
+require_relative "werb/plan"
 
 module Werb
   class Error < StandardError; end
@@ -57,6 +58,14 @@ module Werb
     File.file?(shipped) || !File.file?(local) ? shipped : local
   end
 
+  # The program that starts and stops a bundled app's server (shell/serve.rb), beside the runtime.
+  def self.keeper(platform = self.platform)
+    path = File.join(File.dirname(shell(platform)), platform.start_with?("windows") ? "werb-serve.exe" : "werb-serve")
+    return path if File.file?(path)
+
+    raise Error, "This version of the gem has no werb-serve for #{platform}, which a bundled app needs."
+  end
+
   def self.shell(platform = self.platform)
     path = shell_path(platform)
     return path if File.file?(path)
@@ -94,13 +103,24 @@ module Werb
   class Settings
     attr_accessor :name, :url, :identifier, :version, :server,
                   :description, :publisher, :email, :license, :homepage, :copyright
+    attr_accessor :setup
     attr_writer :icon
     alias author= publisher=
 
     def initialize
-      @window, @splash, @icons, @categories = {}, {}, {}, nil
+      @window, @splash, @icons, @categories, @bundle = {}, {}, {}, nil, nil
       @mobile, @ios, @android, @icon_art, @permissions, @macos = {}, {}, {}, {}, {}, {}
     end
+
+    # app.bundle true                    ship the app itself: its files, its server, its interpreter and dependencies
+    # app.bundle ignore: ["docs", "*.psd"]   the same, leaving these files out as well
+    # app.bundle without: ["development", "test", "staging"]   gem groups left out
+    # app.bundle runtime: "/folder/of/an/interpreter", install: [...], env: {...}
+    #                                    a language werb does not know, in the words of runtimes.rb
+    def bundle(enabled = true, **options)
+      @bundle = enabled ? (@bundle || {}).merge(options.transform_keys(&:to_s)) : nil
+    end
+    alias bundle= bundle
 
     # app.icon = "public/icon.png"          one PNG, converted for every system
     # app.icon macos: "art/app.icns", windows: "art/app.ico", linux: "art/app.png"
@@ -170,10 +190,13 @@ module Werb
     def android(**options) = @android.merge!(options.transform_keys(&:to_s))
 
     def to_h
-      { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
-        "description" => description, "publisher" => publisher, "email" => email, "license" => license,
-        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art, "permissions" => @permissions,
-        "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android, "macos" => @macos }.reject { |_, value| value.nil? || value == {} }
+      settings = { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
+                   "description" => description, "publisher" => publisher, "email" => email, "license" => license,
+                   "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art, "permissions" => @permissions,
+                   "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android, "macos" => @macos }.reject { |_, value| value.nil? || value == {} }
+      settings["bundle"] = @bundle if @bundle
+      settings["setup"] = setup unless setup.nil?
+      settings
     end
   end
 
@@ -233,6 +256,65 @@ module Werb
     # How `werb dev` starts the app on this computer; %{port} is filled in.
     def server = data["server"]
 
+    # A bundled app (app.bundle) carries the web app itself, with its server,
+    # Ruby, gems and database, and runs with no network and nothing installed.
+    def bundled? = data.key?("bundle")
+
+    # What is never copied into a bundled app, written as in a .gitignore:
+    # "/log" is that folder at the top of the app, "node_modules" and "*.psd"
+    # match at any depth.
+    BUNDLE_IGNORE = %w[.git .github .DS_Store node_modules *.sqlite3 *.sqlite3-* *.sqlite *.sqlite-* .env .env.*
+                       /.bundle /log /tmp /test /spec /coverage /build /dist /storage /vendor/bundle
+                       /config/master.key /config/credentials/*.key].freeze
+
+    def bundle_ignore = BUNDLE_IGNORE + (bundled? ? plan.list("ignore") : []) + Array(bundle_options["ignore"]).map(&:to_s)
+
+    # What bundling this app comes to (plan.rb): the description of its
+    # language, with this project's rules applied.
+    def plan(platform = Werb.platform)
+      Plan.new(root, bundle_options, server: server, platform: platform)
+    end
+
+    # Dependency groups left out, where the language has them (Bundler's).
+    def bundle_without = plan.list("without").map(&:to_s)
+    def bundle_options = data["bundle"].is_a?(Hash) ? data["bundle"] : {}
+
+    # Whether a path inside the app folder ("config/master.key") stays out of the bundle.
+    def bundle_ignores?(relative, ignore = bundle_ignore)
+      parts = relative.split("/")
+      ignore.any? do |pattern|
+        pattern = pattern.delete_suffix("/")
+        if pattern.include?("/")
+          # the path itself, or a folder it is in
+          (1..parts.size).any? { File.fnmatch?(pattern.delete_prefix("/"), parts.first(_1).join("/"), File::FNM_PATHNAME | File::FNM_DOTMATCH) }
+        else
+          parts.any? { File.fnmatch?(pattern, _1, File::FNM_DOTMATCH) }
+        end
+      end
+    end
+
+    # How a bundled app starts its server: app.server, or what the app's kind suggests.
+    def bundle_server = server || plan["server"]
+
+    # Run once after installing and again after each new version, before the
+    # server starts: app.setup, or the command that brings this kind of app's
+    # database up to date.
+    def setup
+      return data["setup"] || nil if data.key?("setup")
+
+      plan["setup"] if bundled?
+    end
+
+    # Where a bundled app keeps what it writes (its database, its log), as the
+    # runtime works it out on each system. The app's own folder is read-only.
+    def self.data_folder(identifier, system, env = ENV)
+      case system
+      when /\Amacos/ then File.join(env["HOME"].to_s, "Library/Application Support", identifier)
+      when /\Awindows/ then File.join(env["LOCALAPPDATA"].to_s.tr("\\", "/"), identifier)
+      else File.join(env["XDG_DATA_HOME"].to_s.empty? ? File.join(env["HOME"].to_s, ".local/share") : env["XDG_DATA_HOME"], identifier)
+      end
+    end
+
     def description = data["description"] || "#{name} desktop app"
     def homepage    = data["homepage"]
     def categories  = data["categories"] || ["Utility"]
@@ -257,8 +339,13 @@ module Werb
         problem("app.#{field} must be one line of text") if value.to_s.strip.empty? || value.match?(/[\r\n\0]/) || value.bytesize > 500
       end
       problem("app.name must contain letters or numbers") unless name.match?(/[A-Za-z0-9]/)
-      problem("app.url must be set to your app's address (for example https://app.example.com)") if url.to_s.empty?
-      problem("app.url must start with https:// or http://") unless url.match?(%r{\Ahttps?://\S+\z})
+      if bundled?
+        validate_bundle!
+      else
+        problem("app.setup only applies to a bundled app (add app.bundle true)") if data["setup"]
+        problem("app.url must be set to your app's address (for example https://app.example.com)") if url.to_s.empty?
+      end
+      problem("app.url must start with https:// or http://") unless url.to_s.empty? || url.match?(%r{\Ahttps?://\S+\z})
       problem("app.homepage must start with https:// or http://") if homepage && !homepage.match?(%r{\Ahttps?://\S+\z})
       problem("app.identifier must look like com.example.app") unless identifier.match?(/\A[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+\z/)
       problem("app.version must be three numbers, such as 1.2.0") unless version.match?(/\A\d+\.\d+\.\d+\z/)
@@ -310,6 +397,43 @@ module Werb
       problem("app.mobile loading: must be true or false") unless [nil, true, false].include?(mobile["loading"])
       problem("app.mobile build: must be a whole number") if mobile["build"] && !mobile["build"].to_s.match?(/\A\d+\z/)
       self
+    end
+
+    def validate_bundle!
+      options = data["bundle"]
+      unknown = options.keys - Plan::OPTIONS - Plan::WORDS
+      problem("app.bundle does not know #{unknown.first.inspect} (it takes ignore:, without:, and the words that describe a runtime: #{Plan::WORDS.first(8).join(", ")}, …)") unless unknown.empty?
+      (Plan::OPTIONS + Plan::LISTS).each do |key|
+        value = options[key]
+        next if value.nil? || %w[checks notes rules].include?(key)
+
+        problem("app.bundle #{key}: must be a list of names, such as #{key == "ignore" ? '["docs", "*.psd"]' : '["development", "test"]'}") unless value.is_a?(Array) && value.all? { (_1.is_a?(String) || _1.is_a?(Symbol)) && !_1.to_s.strip.empty? && !_1.to_s.match?(/[\r\n\0|]/) }
+      end
+      Plan::TABLES.each { |key| problem("app.bundle #{key}: must be a table, such as { \"NAME\" => \"value\" }") unless options[key].nil? || options[key].is_a?(Hash) }
+      if options.key?("runtime")
+        problem("app.bundle runtime: must be the folder of the interpreter on this computer") unless options["runtime"].is_a?(String) && !options["runtime"].strip.empty?
+      elsif !plan.known?
+        problem("app.bundle does not recognise what runs this app. Describe it: app.bundle runtime: \"/folder/of/the/interpreter\", install: [...], env: {...} (README: Bundled apps)")
+      end
+      command = bundle_server
+      problem("app.bundle needs app.server, the command that starts the app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") if command.to_s.strip.empty?
+      problem("app.server must be one line of text") if !command.is_a?(String) || command.match?(/[\r\n\0]/)
+      if server
+        # A command the developer wrote must say both; a default is known to.
+        problem("app.server must say where the port goes, as %{port} (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.include?("%{port}")
+        problem("app.server must listen on 127.0.0.1 only in a bundled app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.match?(/127\.0\.0\.1|localhost/)
+      end
+      problem("app.setup must be one line of text, such as \"bin/rails db:prepare\"") if data["setup"] && (!data["setup"].is_a?(String) || data["setup"].strip.empty? || data["setup"].match?(/[\r\n\0]/))
+      # What this kind of app must (or must not) say in its own files.
+      plan.list("checks").each do |check|
+        file = check["file"].to_s.gsub(/%\{(\w+)\}/) { plan.located[$1].to_s }
+        text = plan.read(file)
+        failed = if check["exists"] then text.nil?
+                 elsif text.nil? || (check["if"] && !text.match?(Regexp.new(check["if"]))) then false
+                 else (check["must"] && !text.match?(Regexp.new(check["must"]))) || (check["must_not"] && text.match?(Regexp.new(check["must_not"])))
+                 end
+        raise Error, check["say"].to_s.gsub(/%\{(\w+)\}/) { plan.located[$1].to_s } if failed
+      end
     end
 
     def problem(message) = raise(Error, "#{CONFIG_PATH}: #{message}.")

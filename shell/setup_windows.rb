@@ -7,6 +7,7 @@
 #   publisher=Blue Whale Ltd
 #   file=Blue Whale.exe|0|438784        name | where it starts | how long it is
 #   file=WebView2Loader.dll|438784|195424
+#   folder=app.zip|634208|9012345      a whole folder (a bundled app's), zipped
 #
 # Run, it copies the files to the user's own Programs folder (no administrator
 # rights needed), adds Start Menu and Desktop shortcuts, registers the app in
@@ -25,6 +26,7 @@ module WinSetup
   ffi_func :RegDeleteTreeW, [:ptr, :ptr], :int
   ffi_func :CoCreateInstance, [:ptr, :ptr, :uint32, :ptr, :ptr], :int
   ffi_func :CreateProcessW, [:ptr, :ptr, :ptr, :ptr, :int, :uint32, :ptr, :ptr, :ptr, :ptr], :bool
+  ffi_func :WaitForSingleObject, [:ptr, :uint32], :uint32
 
   ffi_write_u32 :set_a, 0
   ffi_write_u32 :set_b, 4
@@ -126,8 +128,22 @@ def start_program(command, hidden)
   start = Win.malloc(104)
   Win.memset(start, 0, 104)
   WinSetup.set_a(start, 104)
+  started = Win.malloc(24)
+  Win.memset(started, 0, 24)
   # 0x08000000 = no console window
-  WinSetup.CreateProcessW(nil, wide(command), nil, nil, 0, hidden ? 0x0800_0000 : 0, nil, nil, start, Win.malloc(24))
+  WinSetup.CreateProcessW(nil, wide(command), nil, nil, 0, hidden ? 0x0800_0000 : 0, nil, nil, start, started)
+  Win.pointer_at(started) # the new process, or nothing if it did not start
+end
+
+# Unpacks a zipped folder into `home`, in place of the one an earlier version
+# left there, with the tar that is part of Windows 10 and 11.
+def unpack_folder(home, zip)
+  folder = zip[0, zip.size - 4]
+  command = "cmd.exe /c (if exist \"#{home}\\#{folder}\" rmdir /s /q \"#{home}\\#{folder}\")" \
+            " & \"%SystemRoot%\\System32\\tar.exe\" -xf \"#{home}\\#{zip}\" -C \"#{home}\" & del /q \"#{home}\\#{zip}\""
+  process = start_program(command, true)
+  WinSetup.WaitForSingleObject(process, 0xffff_ffff) if process != nil
+  File.exist?("#{home}\\#{folder}")
 end
 
 def shortcuts_for(name)
@@ -148,7 +164,11 @@ module Setup
       at = line.index("=")
       next unless at
 
-      line.start_with?("file=") ? files.push(line[(at + 1)..].chomp) : details[line[0, at]] = line[(at + 1)..].chomp
+      if line.start_with?("file=") || line.start_with?("folder=")
+        files.push(line[(at + 1)..].chomp)
+      else
+        details[line[0, at]] = line[(at + 1)..].chomp
+      end
     end
     name = details["name"] || "App"
     version = details["version"] || "1.0.0"
@@ -170,7 +190,17 @@ module Setup
         Desktop.alert("#{name} Setup", "#{parts[0]} could not be written. If #{name} is open, close it and run Setup again.") unless silent
         exit 1
       end
-      installed += "#{parts[0]}\n"
+      if parts[0].end_with?(".zip")
+        unless unpack_folder(home, parts[0])
+          Win.fclose(source)
+          Desktop.alert("#{name} Setup", "#{parts[0]} could not be unpacked. If #{name} is open, close it and run Setup again.") unless silent
+          exit 1
+        end
+        # A line ending in "/" is a folder, removed whole when uninstalling.
+        installed += "#{parts[0][0, parts[0].size - 4]}/\n"
+      else
+        installed += "#{parts[0]}\n"
+      end
       icon = "#{home}\\#{parts[0]}" if parts[0].end_with?(".ico")
     end
     Win.fclose(source)
@@ -207,7 +237,10 @@ module Setup
     WinSetup.RegDeleteTreeW(current_user_registry, wide(UNINSTALL_KEY + name))
     # A running program cannot delete itself, so a helper does it a moment later.
     command = "cmd.exe /c ping -n 3 127.0.0.1 >nul"
-    File.read(list).each_line { |file| command += " & del /q \"#{home}\\#{file.chomp}\"" }
+    File.read(list).each_line do |file|
+      name = file.chomp
+      command += name.end_with?("/") ? " & rmdir /s /q \"#{home}\\#{name[0, name.size - 1]}\"" : " & del /q \"#{home}\\#{name}\""
+    end
     command += " & del /q \"#{list}\" & rmdir \"#{home}\""
     start_program(command, true)
   end

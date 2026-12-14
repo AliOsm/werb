@@ -23,6 +23,11 @@ task :shell do
   sh SPINEL, "shell/shell.rb", "-O", "z", "--gc=none", *compiler, "-o", output
   sh "strip", output
   puts "#{output}: #{File.size(output)} bytes"
+  # The program that keeps a bundled app's server (shell/serve.rb), beside it.
+  keeper = WINDOWS ? "build/werb-serve.exe" : "build/werb-serve"
+  sh SPINEL, "shell/serve.rb", "-O", "z", "--gc=none", *compiler, "-o", keeper
+  sh "strip", keeper
+  puts "#{keeper}: #{File.size(keeper)} bytes"
 end
 
 namespace :shell do
@@ -42,6 +47,16 @@ namespace :shell do
            -Wl,--stack,8388608 -Wl,--gc-sections -mwindows -s],
        "-o", "#{out}/werb.exe"
     puts "#{out}/werb.exe: #{File.size("#{out}/werb.exe")} bytes"
+    sh spinel, "shell/serve.rb", "-O", "z", "--gc=none", "--cc=x86_64-w64-mingw32-gcc", "-c", "--force", "-o", "#{out}/serve_gen.c"
+    sh "x86_64-w64-mingw32-gcc", *%w[-Os -flto -Wno-lto-type-mismatch -ffunction-sections -fno-jump-tables -ffp-contract=off],
+       "-I#{runtime}", "-I#{runtime}/regexp", "-I#{runtime}/win32",
+       *%w[-D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mcmodel=small
+           -D_UCRT -D__MSVCRT_VERSION__=0xE00 -DSP_INT_OVERFLOW_MODE_RAISE],
+       "#{out}/serve_gen.c", "#{runtime}/libspinel_rt_nogc.a", "-static", "-L#{runtime}/win32",
+       *%w[-lm -lole32 -loleaut32 -lcrypt32 -luser32 -lws2_32 -lbcrypt -lwinpthread -lucrt -ladvapi32
+           -Wl,--stack,8388608 -Wl,--gc-sections -mwindows -s],
+       "-o", "#{out}/werb-serve.exe"
+    puts "#{out}/werb-serve.exe: #{File.size("#{out}/werb-serve.exe")} bytes"
   end
 end
 
@@ -404,4 +419,40 @@ namespace :packages do
     Rake::Task["packages:ios"].invoke(args[:simulator])
     puts "Packages (mobile): OK"
   end
+end
+
+desc "Package the bundled sample app (its server, Ruby and gems inside) for this system, as versions 1.0.0 and 1.1.0, into bundled-dist/"
+task "bundled:packages" do
+  require "tmpdir"
+  require_relative "test/bundled_sample"
+  werb = File.expand_path("exe/werb")
+  dist = File.expand_path("bundled-dist")
+  Dir.mktmpdir do |dir|
+    BundledSample.write(dir)
+    Dir.chdir(dir) do
+      # The lock file a developer would have; nothing is installed on this computer.
+      unbundled = defined?(Bundler) ? Bundler.unbundled_env : ENV.to_h
+      system(unbundled, "bundle lock", unsetenv_others: true) or abort "bundle lock failed"
+      %w[1.0.0 1.1.0].each { |version| sh({ "NOTES_VERSION" => version }, RbConfig.ruby, werb, "dist", "--dist", dist) }
+    end
+  end
+  Dir[File.join(dist, "*")].sort.each { |package| puts format("%-60s %.1f MB", File.basename(package), File.size(package) / 1_048_576.0) }
+end
+
+desc "Package the Node sample app (Node inside) for this system, as versions 1.0.0 and 1.1.0, into bundled-dist/"
+task "bundled:node" do
+  require "tmpdir"
+  require_relative "test/bundled_sample"
+  werb = File.expand_path("exe/werb")
+  dist = File.expand_path("bundled-dist")
+  Dir.mktmpdir do |dir|
+    BundledSample.write(dir, BundledSample::NODE)
+    Dir.chdir(dir) { %w[1.0.0 1.1.0].each { |version| sh({ "NOTES_VERSION" => version }, RbConfig.ruby, werb, "dist", "--dist", dist) } }
+  end
+  Dir[File.join(dist, "*")].sort.each { |package| puts format("%-60s %.1f MB", File.basename(package), File.size(package) / 1_048_576.0) }
+end
+
+desc "Install the packages in bundled-dist/ as a user would and use the app: data must persist, nothing may be left running"
+task "bundled:journey" do
+  sh RbConfig.ruby, "test/bundled_journey.rb", "bundled-dist"
 end

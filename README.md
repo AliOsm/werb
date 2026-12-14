@@ -12,7 +12,7 @@ Windows, Linux, iOS and Android. Its runtime is Ruby source compiled ahead
 of time by [Spinel](https://github.com/matz/spinel), and it renders with the
 web view each operating system already has.
 
-[Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Commands](docs/commands.md) · [Packaging](docs/packaging.md) · [Signing](docs/signing.md) · [Mobile](docs/mobile.md) · [Benchmarks](docs/benchmarks.md) · [How it works](docs/how-it-works.md) · [Contributing](docs/contributing.md)
+[Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Commands](docs/commands.md) · [Packaging](docs/packaging.md) · [Bundled apps](docs/bundling.md) · [Signing](docs/signing.md) · [Mobile](docs/mobile.md) · [Benchmarks](docs/benchmarks.md) · [How it works](docs/how-it-works.md) · [Contributing](docs/contributing.md)
 
 </div>
 
@@ -69,7 +69,7 @@ packages the result. Everything further down this page is optional.
 | **[Configuration](docs/configuration.md)** | Everything `werb.rb` can say: window, icon, splash, any language |
 | **[Commands](docs/commands.md)** | `new`, `init`, `dev`, `preview`, `configure`, `build`, `dist` |
 | **[Packaging](docs/packaging.md)** | `.dmg`, Windows Setup, `.deb`, `.rpm`, `.tar.gz`, `.ipa`, `.apk` |
-| **[Signing](docs/signing.md)** | werb finds your Apple identity; notarization; Android keys |
+| **[Bundled apps](docs/bundling.md) · [Signing](docs/signing.md)** | werb finds your Apple identity; notarization; Android keys |
 | **[Mobile](docs/mobile.md)** | iOS and Android: settings, icons, launch screens, what was checked |
 | **[Benchmarks](docs/benchmarks.md)** | Desktop and mobile, against Electron, Tauri, Flutter, React Native and native |
 | **[How it works](docs/how-it-works.md)** | The runtime, the system web views, the platforms |
